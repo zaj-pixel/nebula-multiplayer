@@ -8,6 +8,7 @@ const wss = new WebSocketServer({server});
 const randRoom=()=>Math.random().toString(36).slice(2,7).toUpperCase();
 function roomFor(code){if(!rooms.has(code)) rooms.set(code,{players:new Map(),name:code,world:null,hostId:null});return rooms.get(code);}
 function send(ws,obj){if(ws.readyState===ws.OPEN)ws.send(JSON.stringify(obj));}
+function publicPlayer(p){return {id:p.id,name:p.name,x:p.x,y:p.y,mass:p.mass,score:p.score,skin:p.skin,pet:p.pet};}
 function roomList(){return [...rooms.entries()].filter(([code,r])=>code!=='PUBLIC'&&r.players.size).map(([code,r])=>({code,name:r.name||code,count:r.players.size}));}
 function broadcast(room,obj,except){const msg=JSON.stringify(obj);for(const p of room.players.values())if(p.ws!==except&&p.ws.readyState===p.ws.OPEN)p.ws.send(msg);}
 wss.on('connection',ws=>{
@@ -15,14 +16,15 @@ wss.on('connection',ws=>{
  ws.on('message',raw=>{let m;try{m=JSON.parse(raw);}catch{return;}
   if(m.type==='listRooms'){send(ws,{type:'roomsList',rooms:roomList()});return;}
   if(m.type==='join'){
+   if(player&&room){room.players.delete(player.id);broadcast(room,{type:'playerLeft',id:player.id});}
    const code=(m.room||'').toUpperCase().trim()||randRoom(); if(code.length>24)return send(ws,{type:'error',message:'Invalid room name'});
    room=roomFor(code);room.name=String(m.roomName||code).slice(0,24);player={id:crypto.randomUUID(),name:String(m.name||'Player').slice(0,18),x:0,y:0,mass:100,score:0,skin:String(m.skin||'default').slice(0,80),pet:String(m.pet||'').slice(0,30),room:code,ws};room.players.set(player.id,player);if(!room.hostId)room.hostId=player.id;
-   send(ws,{type:'joined',id:player.id,room:code,hostId:room.hostId,world:room.world,players:[...room.players.values()].filter(p=>p!==player).map(({id,name,x,y,mass,score,skin,pet})=>({id,name,x,y,mass,score,skin,pet}))});
-   broadcast(room,{type:'playerJoined',player:{id:player.id,name:player.name,x:player.x,y:player.y,mass:player.mass,score:player.score,skin:player.skin,pet:player.pet}},ws);
+   send(ws,{type:'joined',id:player.id,room:code,hostId:room.hostId,world:room.world,players:[...room.players.values()].filter(p=>p!==player).map(publicPlayer)});
+   broadcast(room,{type:'playerJoined',player:publicPlayer(player)},ws);
   } else if(player&&room&&m.type==='worldState'&&player.id===room.hostId){const w=m.world;if(w&&Array.isArray(w.foods)&&Array.isArray(w.viruses)&&Array.isArray(w.galaxies)&&Array.isArray(w.coins)){room.world=w;broadcast(room,{type:'worldState',world:w},ws);}}
   else if(player&&room&&m.type==='chat'){const text=String(m.text||'').trim().slice(0,240);if(text)broadcast(room,{type:'chat',id:player.id,name:player.name,text},null);}
   else if(player&&room&&m.type==='eject'){const pellet=m.pellet;if(pellet&&[pellet.x,pellet.y,pellet.vx,pellet.vy,pellet.mass,pellet.radius].every(Number.isFinite))broadcast(room,{type:'eject',id:player.id,pellet:{x:pellet.x,y:pellet.y,vx:pellet.vx,vy:pellet.vy,mass:pellet.mass,radius:pellet.radius,color:String(pellet.color||'#5eead4').slice(0,20)}},ws);}
-  else if(player&&room&&m.type==='state'){player.x=Number.isFinite(m.x)?Math.max(-1e7,Math.min(1e7,m.x)):player.x;player.y=Number.isFinite(m.y)?Math.max(-1e7,Math.min(1e7,m.y)):player.y;const incomingMass=Number(m.mass);if(Number.isFinite(incomingMass))player.mass=Math.max(1,Math.min(1e7,incomingMass));const incomingScore=Number(m.score);if(Number.isFinite(incomingScore))player.score=Math.max(0,Math.min(1e9,incomingScore));player.name=String(m.name||player.name).slice(0,18);player.skin=String(m.skin||player.skin).slice(0,80);player.pet=String(m.pet||player.pet).slice(0,30);broadcast(room,{type:'playerState',player:{id:player.id,name:player.name,x:player.x,y:player.y,mass:player.mass,score:player.score,skin:player.skin,pet:player.pet}},ws);}
+  else if(player&&room&&m.type==='state'){player.x=Number.isFinite(m.x)?Math.max(-1e7,Math.min(1e7,m.x)):player.x;player.y=Number.isFinite(m.y)?Math.max(-1e7,Math.min(1e7,m.y)):player.y;const incomingMass=Number(m.mass);if(Number.isFinite(incomingMass))player.mass=Math.max(1,Math.min(1e7,incomingMass));const incomingScore=Number(m.score);if(Number.isFinite(incomingScore))player.score=Math.max(0,Math.min(1e9,incomingScore));player.name=String(m.name||player.name).slice(0,18);player.skin=String(m.skin||player.skin).slice(0,80);player.pet=String(m.pet||player.pet).slice(0,30);broadcast(room,{type:'playerState',player:publicPlayer(player)},ws);}
  });
  ws.on('close',()=>{if(player&&room){room.players.delete(player.id);if(room.hostId===player.id){room.hostId=room.players.keys().next().value||null;room.world=null;}broadcast(room,{type:'playerLeft',id:player.id,hostId:room.hostId});if(!room.players.size)rooms.delete(player.room);}});
 });
