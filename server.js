@@ -21,7 +21,8 @@ function send(ws, obj) {
 function publicPlayer(p) {
   return {
     id: p.id, name: p.name, x: p.x, y: p.y, mass: p.mass, score: p.score,
-    alive: p.alive !== false, skin: p.skin, pet: p.pet, cells: p.alive === false ? [] : (p.cells || [])
+    alive: p.alive !== false, skin: p.skin, accountLevel: p.accountLevel || 1,
+    pet: p.pet, cells: p.alive === false ? [] : (p.cells || [])
   };
 }
 function roomList() {
@@ -68,8 +69,9 @@ wss.on('connection', ws => {
         player = {
           id: crypto.randomUUID(), name: String(m.name || 'Player').slice(0, 18),
           x: 0, y: 0, mass: 100, score: 10, alive: true, cells: [],
-          skin: String(m.skin || 'default').slice(0, 80), pet: String(m.pet || '').slice(0, 30),
-          room: code, ws
+          skin: String(m.skin || 'classic').slice(0, 80),
+          accountLevel: validNumber(Number(m.accountLevel), 1, 100000) ? Math.floor(Number(m.accountLevel)) : 1,
+          pet: String(m.pet || '').slice(0, 30), room: code, ws
         };
         room.players.set(player.id, player);
         if (!room.hostId) room.hostId = player.id;
@@ -88,11 +90,7 @@ wss.on('connection', ws => {
       }
 
       if (m.type === 'respawn') {
-        player.alive = true;
-        player.score = 10;
-        player.mass = 10;
-        player.cells = [];
-        player.x = 0; player.y = 0;
+        player.alive = true; player.score = 10; player.mass = 10; player.cells = []; player.x = 0; player.y = 0;
         broadcast(room, { type: 'playerRespawned', player: publicPlayer(player) });
         return;
       }
@@ -100,32 +98,25 @@ wss.on('connection', ws => {
       if (m.type === 'worldState' && player.id === room.hostId) {
         const w = m.world;
         if (w && Array.isArray(w.foods) && Array.isArray(w.viruses) && Array.isArray(w.galaxies) && Array.isArray(w.coins)) {
-          room.world = w;
-          broadcast(room, { type: 'worldState', world: w }, ws);
+          room.world = w; broadcast(room, { type: 'worldState', world: w }, ws);
         }
         return;
       }
 
       if (m.type === 'eatPlayer') {
         const victim = room.players.get(String(m.victimId || ''));
-        if (!victim || victim.id === player.id || victim.alive === false || player.alive === false ||
-            !victim.cells?.length || !player.cells?.length) return;
+        if (!victim || victim.id === player.id || victim.alive === false || player.alive === false || !victim.cells?.length || !player.cells?.length) return;
         let valid = false;
         for (const a of player.cells) {
           for (const b of victim.cells) {
             const dx = a.x - b.x, dy = a.y - b.y, d = Math.hypot(dx, dy);
-            if (a.mass > b.mass * 1.15 && d < Math.max(a.radius * 0.85, a.radius - b.radius * 0.15)) {
-              valid = true; break;
-            }
+            if (a.mass > b.mass * 1.15 && d < Math.max(a.radius * 0.85, a.radius - b.radius * 0.15)) { valid = true; break; }
           }
           if (valid) break;
         }
         if (!valid) return;
         const award = Math.max(0, Math.floor(Number(victim.score) || 0));
-        victim.cells = [];
-        victim.mass = 0;
-        victim.score = 0;
-        victim.alive = false;
+        victim.cells = []; victim.mass = 0; victim.score = 0; victim.alive = false;
         player.score = Math.max(10, Math.floor(Number(player.score) || 10)) + award;
         broadcast(room, { type: 'playerEaten', victimId: victim.id, killerId: player.id, award, killerScore: player.score });
         broadcast(room, { type: 'playerState', player: publicPlayer(victim) });
@@ -139,24 +130,16 @@ wss.on('connection', ws => {
         return;
       }
 
-      // Eject/launch events are validated and relayed safely; malformed pellets cannot crash Node.
       if (m.type === 'eject') {
         const p = m.pellet;
         if (!p || ![p.x, p.y, p.vx, p.vy, p.mass, p.radius].every(Number.isFinite)) return;
-        if (!validNumber(p.x, -1e7, 1e7) || !validNumber(p.y, -1e7, 1e7) ||
-            !validNumber(p.vx, -5000, 5000) || !validNumber(p.vy, -5000, 5000) ||
-            !validNumber(p.mass, 1, 1000) || !validNumber(p.radius, 1, 1000)) return;
-        broadcast(room, {
-          type: 'eject', id: player.id,
-          pellet: { x: p.x, y: p.y, vx: p.vx, vy: p.vy, mass: p.mass, radius: p.radius,
-            color: String(p.color || '#5eead4').slice(0, 20), expiresIn: 5000 }
-        }, ws);
+        if (!validNumber(p.x, -1e7, 1e7) || !validNumber(p.y, -1e7, 1e7) || !validNumber(p.vx, -5000, 5000) || !validNumber(p.vy, -5000, 5000) || !validNumber(p.mass, 1, 1000) || !validNumber(p.radius, 1, 1000)) return;
+        broadcast(room, { type: 'eject', id: player.id, pellet: { x: p.x, y: p.y, vx: p.vx, vy: p.vy, mass: p.mass, radius: p.radius, color: String(p.color || '#5eead4').slice(0, 20), expiresIn: 5000 } }, ws);
         return;
       }
 
       if (m.type === 'state') {
         if (player.alive === false) {
-          // A dead player stays score 0 and invisible until the explicit respawn event.
           player.score = 0; player.mass = 0; player.cells = [];
           broadcast(room, { type: 'playerState', player: publicPlayer(player) }, ws);
           return;
@@ -167,12 +150,11 @@ wss.on('connection', ws => {
         if (validNumber(m.score, 10, 1e9)) player.score = Math.floor(m.score);
         if (typeof m.name === 'string') player.name = m.name.slice(0, 18);
         if (typeof m.skin === 'string') player.skin = m.skin.slice(0, 80);
+        if (validNumber(Number(m.accountLevel), 1, 100000)) player.accountLevel = Math.floor(Number(m.accountLevel));
         if (typeof m.pet === 'string') player.pet = m.pet.slice(0, 30);
         if (Array.isArray(m.cells)) {
-          player.cells = m.cells.slice(0, 16).map(c => ({
-            x: Number(c.x), y: Number(c.y), mass: Number(c.mass), radius: Number(c.radius)
-          })).filter(c => validNumber(c.x, -1e7, 1e7) && validNumber(c.y, -1e7, 1e7) &&
-            validNumber(c.mass, 1, 1e7) && validNumber(c.radius, 1, 1e5));
+          player.cells = m.cells.slice(0, 16).map(c => ({ x: Number(c.x), y: Number(c.y), mass: Number(c.mass), radius: Number(c.radius) }))
+            .filter(c => validNumber(c.x, -1e7, 1e7) && validNumber(c.y, -1e7, 1e7) && validNumber(c.mass, 1, 1e7) && validNumber(c.radius, 1, 1e5));
         }
         broadcast(room, { type: 'playerState', player: publicPlayer(player) }, ws);
       }
@@ -185,10 +167,7 @@ wss.on('connection', ws => {
   ws.on('close', () => {
     if (player && room) {
       room.players.delete(player.id);
-      if (room.hostId === player.id) {
-        room.hostId = room.players.keys().next().value || null;
-        room.world = null;
-      }
+      if (room.hostId === player.id) { room.hostId = room.players.keys().next().value || null; room.world = null; }
       broadcast(room, { type: 'playerLeft', id: player.id, hostId: room.hostId });
       if (!room.players.size) rooms.delete(player.room);
     }
